@@ -332,3 +332,61 @@ def test_timed_drive_attempts_all_covers_after_one_failure() -> None:
         call.args[0] for call in coordinator.async_set_manual_position.await_args_list
     ] == ["cover.failed", "cover.available"]
     assert coordinator.timed_refresh is False
+
+
+def _drop_contact(coordinator: AdaptiveDataUpdateCoordinator) -> None:
+    """Deliver the closed -> unavailable event seen on 2026-12-23 21:09."""
+    door = coordinator.window_entities[0]
+    cover_state = SimpleNamespace(state="closed", attributes={"current_position": 0})
+    states = {
+        door: SimpleNamespace(state="unavailable"),
+        coordinator.entities[0]: cover_state,
+    }
+    coordinator.hass.states.get = states.get
+    coordinator.async_refresh = AsyncMock()
+    coordinator._window_latch_listeners = []
+    event = SimpleNamespace(
+        data={
+            "entity_id": door,
+            "old_state": SimpleNamespace(state="off"),
+            "new_state": states[door],
+        }
+    )
+    _run(coordinator.async_check_entity_state_change(event))
+
+
+def test_contact_outage_leaves_closed_shades_unchanged() -> None:
+    """Losing a closed contact must send no cover command."""
+    coordinator, cover = _real_coordinator(door_state="off", cover_position=0)
+    coordinator.entities = [cover]
+    coordinator._window_known_states = {coordinator.window_entities[0]: "off"}
+    coordinator._switches_restored = True
+    coordinator._control_toggle = False
+    _drop_contact(coordinator)
+
+    _run(coordinator.async_handle_state_change(0, options={}))
+
+    assert coordinator.is_window_open is False
+    coordinator.hass.services.async_call.assert_not_awaited()
+
+
+def test_never_reported_contact_holds_every_command() -> None:
+    """With no last known state, neither opening nor closing is commanded."""
+    coordinator, cover = _real_coordinator(door_state="unavailable")
+
+    for target in (0, 100):
+        _run(coordinator.async_set_manual_position(cover, target))
+
+    coordinator.hass.services.async_call.assert_not_awaited()
+    assert coordinator.target_call == {}
+
+
+def test_contact_outage_does_not_cancel_a_pending_release() -> None:
+    """A dropout during the close hold must not strand the release timer."""
+    coordinator, cover = _real_coordinator(door_state="off")
+    coordinator.entities = [cover]
+    coordinator._window_known_states = {coordinator.window_entities[0]: "off"}
+    with patch.object(coordinator, "_cancel_window_latch_listeners") as cancel:
+        _drop_contact(coordinator)
+
+    cancel.assert_not_called()

@@ -465,11 +465,20 @@ def _window_state_coordinator(raw_state: str | None) -> AdaptiveDataUpdateCoordi
     return coordinator
 
 
-def test_window_interlock_requires_explicitly_closed_contact() -> None:
-    """Missing, unknown, and unavailable contacts must fail safe as open."""
-    for raw_state in (None, "unknown", "unavailable", "on"):
-        assert _window_state_coordinator(raw_state).is_window_open is True
+def test_unreadable_contact_keeps_its_last_known_state() -> None:
+    """Missing, unknown, and unavailable contacts must not invent a state."""
+    for raw_state in (None, "unknown", "unavailable"):
+        for last_known, expected_open in (("off", False), ("on", True)):
+            coordinator = _window_state_coordinator(raw_state)
+            coordinator._window_known_states = {"binary_sensor.pano_door": last_known}
+            assert coordinator.is_window_open is expected_open
+            assert coordinator.is_window_state_unknown is False
 
+        never_reported = _window_state_coordinator(raw_state)
+        assert never_reported.is_window_open is False
+        assert never_reported.is_window_state_unknown is True
+
+    assert _window_state_coordinator("on").is_window_open is True
     assert _window_state_coordinator("off").is_window_open is False
 
 
