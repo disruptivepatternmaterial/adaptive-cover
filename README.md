@@ -8,7 +8,7 @@
 Sun-tracking cover control for Home Assistant: vertical blinds, awnings, and venetian tilts with optional climate-aware strategies.
 
 **This repo:** [disruptivepatternmaterial/adaptive-cover](https://github.com/disruptivepatternmaterial/adaptive-cover)
-**Current release:** [v0.3.20](https://github.com/disruptivepatternmaterial/adaptive-cover/releases/tag/v0.3.20)
+**Current release:** [v0.3.21](https://github.com/disruptivepatternmaterial/adaptive-cover/releases/tag/v0.3.21)
 **HACS name:** `Adaptive Cover (NET Fork)`
 **Integration domain:** `adaptive_cover`
 
@@ -41,7 +41,7 @@ Copy `custom_components/adaptive_cover/` to `/config/custom_components/` and res
 | Step | Command / action |
 |------|------------------|
 | Pull latest | HACS → Update **Adaptive Cover (NET Fork)** |
-| Verify version | `/config/custom_components/adaptive_cover/manifest.json` → `"version": "0.3.20"` |
+| Verify version | `/config/custom_components/adaptive_cover/manifest.json` → `"version": "0.3.21"` |
 | Restart | Restart Home Assistant |
 | Smoke test | Manually hold a shade closed → restart HA → shade should **not** reopen on first refresh |
 | Safety smoke test | Open the pano door → every managed shade drives to the safe open target and stays there until the door reads closed for the full hold |
@@ -62,6 +62,12 @@ Copy `custom_components/adaptive_cover/` to `/config/custom_components/` and res
 ---
 
 ## NET Fork changes (changelog)
+
+### v0.3.21 — A sensor outage no longer opens the covers
+
+Full details in [CHANGELOG.md](CHANGELOG.md).
+
+- An `unavailable` or `unknown` door/window contact keeps its last known state instead of counting as open.
 
 ### v0.3.20 — Covers stop cycling on temperature noise
 
@@ -381,9 +387,10 @@ Split into presence and no-presence strategies:
 
 When a window or door contact is configured, the safe-open target has priority
 over adaptive control, manual-override detection, timed moves, and the Toggle
-Control switch. A contact is considered safely closed only when Home Assistant
-explicitly reports `off`; missing, `unknown`, and `unavailable` states keep the
-interlock active. After an explicit close, Window Open Hold keeps the cover open
+Control switch. A contact that is missing, `unknown`, or `unavailable` keeps its
+last known state, so a sensor outage does not move the covers. If it has not
+reported since Home Assistant started, no cover command is sent until it does.
+After an explicit close, Window Open Hold keeps the cover open
 for the configured period to absorb contact-sensor flicker.
 
 The safe target is fully open unless Maximum Position defines a lower

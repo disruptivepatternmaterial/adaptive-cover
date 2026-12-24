@@ -112,6 +112,9 @@ from .helpers import get_datetime_from_str, get_last_updated, get_safe_state
 
 _LOGGER = logging.getLogger(__name__)
 
+# A contact in one of these states says nothing about the door.
+_UNREADABLE_CONTACT_STATES = ("unavailable", "unknown")
+
 UTC = dt.UTC
 
 
@@ -529,9 +532,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         if is_window_event and new_window_state in ("on", "off"):
             known_states[entity_id] = new_window_state
 
-        if is_window_event and new_window_state != "off":
-            # A safety contact is open or cannot prove that it is closed;
-            # any pending release is obsolete.
+        if is_window_event and new_window_state == "on":
+            # The door is open again; any pending release is obsolete.
             self._cancel_window_latch_listeners()
         elif (
             is_window_event
@@ -1051,8 +1053,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
     def is_window_open(self) -> bool:
         """Return True if any configured window/door is treated as open.
 
-        A safety contact is closed only when Home Assistant explicitly reports
-        "off". Missing, unknown, and unavailable contacts fail safe as open.
+        A missing, unknown, or unavailable contact keeps its last known state,
+        so a sensor outage alone never counts as the door opening.
         After every transition to an explicit "off", the hold keeps the
         interlock active for `window_open_hold` seconds to absorb flaky contact
         reports. Set `window_open_hold` to 0 to disable only that close hold.
@@ -1061,8 +1063,7 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         if not window_entities:
             return False
         for entity_id in window_entities:
-            state = self.hass.states.get(entity_id)
-            if state is None or state.state != "off":
+            if self._contact_state(entity_id) not in (None, "off"):
                 return True
         now = time.monotonic()
         if (
@@ -1072,6 +1073,21 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         ):
             return True
         return False
+
+    @property
+    def is_window_state_unknown(self) -> bool:
+        """Return True while an unreadable contact has no last known state."""
+        return any(
+            self._contact_state(entity_id) is None
+            for entity_id in getattr(self, "window_entities", []) or []
+        )
+
+    def _contact_state(self, entity_id: str) -> str | None:
+        """Return the contact's state, or its last known one while unreadable."""
+        state = self.hass.states.get(entity_id)
+        if state is None or state.state in _UNREADABLE_CONTACT_STATES:
+            return getattr(self, "_window_known_states", {}).get(entity_id)
+        return state.state
 
     def get_effective_state(
         self,
@@ -1143,6 +1159,13 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         # caller is allowed to send that stale closing target.
         if self.is_window_open:
             state = self._window_open_target(self.config_entry.options)
+        elif self.is_window_state_unknown:
+            # Nothing says whether the doorway is clear, so neither direction
+            # is safe to command.
+            self.logger.debug(
+                "Holding %s: a window/door contact has not reported yet", entity
+            )
+            return
         if self.wait_for_target.get(entity) and self.target_call.get(entity) == state:
             self.logger.debug(
                 "Target %s is already in flight for %s; suppressing duplicate command",

@@ -4,6 +4,20 @@ All notable changes to this fork are documented here. This fork uses `0.3.x` ver
 
 ---
 
+## [0.3.21] — 2026-12-24
+
+### Changed
+
+- **A sensor outage no longer opens the covers.** An `unavailable`, `unknown`,
+  or missing door/window contact used to count as open, so a UniFi Protect
+  dropout on 2026-12-23 drove three closed pano shades to 100%. The contact now
+  keeps its last known state: last seen closed stays closed, last seen open stays
+  enforced. If it has not reported since start, no cover command is sent until it
+  does. This replaces the fail-safe-as-open behaviour; a door opened while its
+  sensor is offline is not detected.
+
+---
+
 ## [0.3.20] — 2026-09-13
 
 ### Fixed
