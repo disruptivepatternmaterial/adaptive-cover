@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
 import datetime as dt
 import logging
@@ -172,6 +172,18 @@ class CoverCommandError(HomeAssistantError):
     """Raised when Home Assistant cannot dispatch a cover command."""
 
 
+async def drive_together(
+    drive: Callable[[str], Awaitable[None]], covers: Iterable[str]
+) -> None:
+    """Drive every cover at once, then raise the first failure, if any."""
+    results = await asyncio.gather(
+        *(drive(cover) for cover in covers), return_exceptions=True
+    )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+
+
 # hass.data[DOMAIN] maps entry_id -> coordinator and nothing else. Anything
 # shared between entries goes one level down, under this reserved key, so a
 # future `for coordinator in hass.data[DOMAIN].values()` cannot trip over it.
@@ -201,6 +213,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
 
     _WAIT_FOR_TARGET_TIMEOUT_S = 90
     _COVER_SERVICE_TIMEOUT_S = 10
+    _DRIVE_RETRIES = 3
+    _DRIVE_RETRY_DELAY_S = 5
     _FORECAST_CACHE_TTL = dt.timedelta(minutes=15)
     _FORECAST_FAILURE_RETRY_TTL = dt.timedelta(seconds=60)
     # A wedged weather integration must not hold the shared lock forever;
@@ -273,6 +287,9 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         self._window_latch_listeners: list = []
         self._window_known_states: dict[str, str] = {}
         self._command_timeout_listeners: dict[str, Callable[[], None]] = {}
+        self._drive_retry_listener: Callable[[], None] | None = None
+        self._drive_retries = 0
+        self._drive_is_retry = False
 
     async def _async_update_forecast_max(self, weather_entity: str | None) -> None:
         """Fetch today's max temperature via the weather.get_forecasts service.
@@ -443,6 +460,9 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         for cancel in self._command_timeout_listeners.values():
             cancel()
         self._command_timeout_listeners.clear()
+        if self._drive_retry_listener:
+            self._drive_retry_listener()
+            self._drive_retry_listener = None
 
     def _cancel_window_latch_listeners(self) -> None:
         """Cancel pending window-close hold refreshes."""
@@ -744,6 +764,29 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
             self.hass, self._WAIT_FOR_TARGET_TIMEOUT_S, _async_timeout
         )
 
+    def _schedule_drive_retry(self) -> None:
+        """Recalculate and drive again shortly after a command failed."""
+        if self._drive_retry_listener:
+            return
+        if not self._drive_is_retry:
+            self._drive_retries = 0
+        if self._drive_retries >= self._DRIVE_RETRIES:
+            return
+        self._drive_retries += 1
+
+        async def _async_retry(_now) -> None:
+            self._drive_retry_listener = None
+            self._drive_is_retry = True
+            try:
+                self.state_change = True
+                await self.async_refresh()
+            finally:
+                self._drive_is_retry = False
+
+        self._drive_retry_listener = async_call_later(
+            self.hass, self._DRIVE_RETRY_DELAY_S, _async_retry
+        )
+
     async def async_timed_end_time(self) -> None:
         """Control state at end time."""
         self.logger.debug("Scheduling end time update at %s", self._end_time)
@@ -894,7 +937,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         elif not self._switches_restored:
             self.logger.debug("State change deferred: switches not yet restored")
         elif self.control_toggle:
-            for cover in self.entities:
+
+            async def _drive(cover: str) -> None:
                 try:
                     await self.async_handle_call_service(cover, state, options)
                 except CoverCommandError:
@@ -903,6 +947,9 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                         cover,
                         exc_info=True,
                     )
+                    self._schedule_drive_retry()
+
+            await drive_together(_drive, self.entities)
         else:
             self.logger.debug("State change but control toggle is off")
         self.state_change = False
@@ -967,13 +1014,14 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
             self.logger.debug("First refresh deferred: switches not yet restored")
             return
         if self.control_toggle:
-            for cover in self.entities:
+
+            async def _drive(cover: str) -> None:
                 if self.check_adaptive_time and self.check_position_delta(
                     cover, state, options
                 ):
                     if self.manager.is_cover_manual(cover):
                         self._log_manual_skip(cover, state)
-                        continue
+                        return
                     try:
                         await self.async_set_position(cover, state)
                     except CoverCommandError:
@@ -983,6 +1031,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                             cover,
                             exc_info=True,
                         )
+
+            await drive_together(_drive, self.entities)
         else:
             self.logger.debug("First refresh but control toggle is off")
         self.first_refresh = False
@@ -999,7 +1049,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
             options.get(CONF_SUNSET_POS),
         )
         if self.control_toggle:
-            for cover in self.entities:
+
+            async def _drive(cover: str) -> None:
                 try:
                     await self.async_set_manual_position(
                         cover,
@@ -1015,6 +1066,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                         cover,
                         exc_info=True,
                     )
+
+            await drive_together(_drive, self.entities)
         else:
             self.logger.debug("Timed refresh but control toggle is off")
         self.timed_refresh = False
@@ -1125,6 +1178,7 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                 "calculated safety state remains available",
                 exc_info=True,
             )
+            self._schedule_drive_retry()
 
     async def _async_drive_to_max_open(self, options) -> None:
         """Drive every cover in this entry to the window-open target."""
@@ -1134,18 +1188,9 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
             getattr(self, "window_entities", []),
             target,
         )
-        first_error: CoverCommandError | None = None
-        for cover in self.entities:
-            try:
-                await self.async_set_manual_position(cover, target)
-            except CoverCommandError as err:
-                # One unavailable motor must not prevent later covers in the
-                # same doorway from receiving the safety command. Preserve
-                # observability by re-raising after every cover was attempted.
-                if first_error is None:
-                    first_error = err
-        if first_error is not None:
-            raise first_error
+        await drive_together(
+            lambda cover: self.async_set_manual_position(cover, target), self.entities
+        )
 
     async def async_set_position(self, entity, state: int):
         """Call service to set cover position."""

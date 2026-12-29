@@ -13,7 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_ENTITIES, CONF_SENSOR_TYPE, DOMAIN
-from .coordinator import AdaptiveDataUpdateCoordinator
+from .coordinator import AdaptiveDataUpdateCoordinator, drive_together
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -91,7 +91,8 @@ class AdaptiveCoverButton(
             self._config_entry.options,
             window_open=window_open,
         )
-        for entity in self._entities:
+
+        async def _reset(entity: str) -> None:
             if self.coordinator.manager.is_cover_manual(entity):
                 _LOGGER.debug("Resetting manual override for: %s", entity)
                 await self.coordinator.async_set_position(entity, target)
@@ -124,4 +125,6 @@ class AdaptiveCoverButton(
                     "Resetting manual override for %s is not needed since it is already auto-controlled",
                     entity,
                 )
+
+        await drive_together(_reset, self._entities)
         await self.coordinator.async_refresh()
