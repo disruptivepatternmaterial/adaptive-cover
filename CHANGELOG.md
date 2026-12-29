@@ -4,6 +4,20 @@ All notable changes to this fork are documented here. This fork uses `0.3.x` ver
 
 ---
 
+## [0.3.22] — 2026-12-29
+
+### Fixed
+
+- **One shade in a group moved minutes after the others.** Covers were commanded
+  one at a time, so one that did not answer held up the rest for 10 seconds, and
+  its failed command was only sent again when a later refresh happened to run.
+  All covers in an entry are now commanded at once. A failed command is sent
+  again after 5 seconds, up to three times, unless a newer command, a manual
+  override or Toggle Control replaces it. A shade that still does not answer
+  will be late. (#72)
+
+---
+
 ## [0.3.21] — 2026-12-24
 
 ### Changed

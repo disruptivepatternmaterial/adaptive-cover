@@ -37,6 +37,8 @@ def _coordinator(*, restored: bool = True, service_raises: bool = False):
     c.wait_for_target = {}
     c.target_call = {}
     c._wait_for_target_started_at = {}
+    c._command_retry_listeners = {}
+    c._shutdown_requested = False
     c._switches_restored = restored
     c._cover_type = "cover_blind"
     c.entities = [COVER]

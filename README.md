@@ -8,7 +8,7 @@
 Sun-tracking cover control for Home Assistant: vertical blinds, awnings, and venetian tilts with optional climate-aware strategies.
 
 **This repo:** [disruptivepatternmaterial/adaptive-cover](https://github.com/disruptivepatternmaterial/adaptive-cover)
-**Current release:** [v0.3.21](https://github.com/disruptivepatternmaterial/adaptive-cover/releases/tag/v0.3.21)
+**Current release:** [v0.3.22](https://github.com/disruptivepatternmaterial/adaptive-cover/releases/tag/v0.3.22)
 **HACS name:** `Adaptive Cover (NET Fork)`
 **Integration domain:** `adaptive_cover`
 
@@ -41,7 +41,7 @@ Copy `custom_components/adaptive_cover/` to `/config/custom_components/` and res
 | Step | Command / action |
 |------|------------------|
 | Pull latest | HACS → Update **Adaptive Cover (NET Fork)** |
-| Verify version | `/config/custom_components/adaptive_cover/manifest.json` → `"version": "0.3.21"` |
+| Verify version | `/config/custom_components/adaptive_cover/manifest.json` → `"version": "0.3.22"` |
 | Restart | Restart Home Assistant |
 | Smoke test | Manually hold a shade closed → restart HA → shade should **not** reopen on first refresh |
 | Safety smoke test | Open the pano door → every managed shade drives to the safe open target and stays there until the door reads closed for the full hold |
@@ -62,6 +62,12 @@ Copy `custom_components/adaptive_cover/` to `/config/custom_components/` and res
 ---
 
 ## NET Fork changes (changelog)
+
+### v0.3.22 — Covers in one entry move together
+
+Full details in [CHANGELOG.md](CHANGELOG.md).
+
+- All covers in an entry are commanded at once, and a command that fails is sent again after 5 seconds, up to three times.
 
 ### v0.3.21 — A sensor outage no longer opens the covers
 

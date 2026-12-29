@@ -73,6 +73,8 @@ def _real_coordinator(
     coordinator.target_call = {}
     coordinator._wait_for_target_started_at = {}
     coordinator._command_timeout_listeners = {}
+    coordinator._command_retry_listeners = {}
+    coordinator._shutdown_requested = False
     coordinator.logger = MagicMock()
     return coordinator, cover
 

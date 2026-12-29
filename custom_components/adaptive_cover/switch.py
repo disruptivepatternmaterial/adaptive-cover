@@ -23,7 +23,7 @@ from .const import (
     CONF_WEATHER_ENTITY,
     DOMAIN,
 )
-from .coordinator import AdaptiveDataUpdateCoordinator
+from .coordinator import AdaptiveDataUpdateCoordinator, drive_together
 
 
 async def async_setup_entry(
@@ -168,12 +168,15 @@ class AdaptiveCoverSwitch(
                 self._config_entry.options,
                 window_open=window_open,
             )
-            for entity in self.coordinator.entities:
+
+            async def _drive(entity: str) -> None:
                 if window_open or (
                     not self.coordinator.manager.is_cover_manual(entity)
                     and self.coordinator.check_adaptive_time
                 ):
                     await self.coordinator.async_set_position(entity, target)
+
+            await drive_together(_drive, self.coordinator.entities)
         await self.coordinator.async_refresh()
         self.schedule_update_ha_state()
 
