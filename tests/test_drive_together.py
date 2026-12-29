@@ -6,12 +6,9 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from custom_components.adaptive_cover.button import AdaptiveCoverButton
 from custom_components.adaptive_cover.coordinator import (
     AdaptiveDataUpdateCoordinator,
-    CoverCommandError,
 )
 from custom_components.adaptive_cover.switch import AdaptiveCoverSwitch
 
@@ -44,10 +41,11 @@ def _coordinator() -> AdaptiveDataUpdateCoordinator:
     c._inverse_state = False
     c._control_toggle = True
     c._switches_restored = True
-    c._shutdown_requested = False
     c._wait_for_target_started_at = {}
     c._command_timeout_listeners = {}
-    c._command_retry_listeners = {}
+    c._drive_retry_listener = None
+    c._drive_retries = 0
+    c.async_refresh = AsyncMock()
     return c
 
 
@@ -124,137 +122,68 @@ def test_control_switch_starts_every_cover_at_once() -> None:
     switch.coordinator.async_refresh.assert_awaited_once()
 
 
-def _fail_once(c: AdaptiveDataUpdateCoordinator):
-    """Fail one command and return the scheduled retry."""
+def _fail(c: AdaptiveDataUpdateCoordinator, drive) -> MagicMock:
+    """Run a drive whose commands get no answer; return the retry scheduler."""
     c.hass.services.async_call = AsyncMock(side_effect=RuntimeError("no answer"))
-    with patch(CALL_LATER) as later, pytest.raises(CoverCommandError):
-        _run(c.async_set_manual_position("cover.right", 100))
+    c.async_handle_call_service = lambda cover, state, _options: (
+        c.async_set_manual_position(cover, state)
+    )
+    with patch(CALL_LATER) as later:
+        _run(drive)
+    return later
+
+
+def test_a_failed_drive_is_recalculated_shortly_after() -> None:
+    """A retry must use the door, override and schedule as they are by then."""
+    c = _coordinator()
+    later = _fail(c, c.async_handle_state_change(100, options={}))
     later.assert_called_once()
-    return later.call_args.args[2]
+    assert c.state_change is False
+
+    _run(later.call_args.args[2](None))
+
+    assert c.state_change is True
+    c.async_refresh.assert_awaited_once()
 
 
-def test_a_failed_command_is_sent_again() -> None:
-    """One missed command must not leave a cover behind until the next refresh."""
+def test_a_failed_end_of_day_drive_is_retried_as_one() -> None:
+    """An ordinary refresh does not move covers after the end time."""
     c = _coordinator()
-    retry = _fail_once(c)
-    c.hass.services.async_call = AsyncMock()
-
-    _run(retry(None))
-
-    c.hass.services.async_call.assert_awaited_once()
-    assert c.target_call["cover.right"] == 100
+    later = _fail(c, c.async_handle_timed_refresh({"sunset_position": 20}))
+    _run(later.call_args.args[2](None))
+    assert c.timed_refresh is True
 
 
-def test_retries_are_limited() -> None:
-    """A cover that never answers must not be commanded forever."""
-    c = _coordinator()
-    retry = _fail_once(c)
-    sent = 0
-    while retry is not None:
-        with patch(CALL_LATER) as later:
-            _run(retry(None))
-        sent += 1
-        retry = later.call_args.args[2] if later.called else None
-    assert sent == c._COMMAND_RETRIES
-
-
-@pytest.mark.parametrize("reason", ["manual", "control off"])
-def test_a_retry_gives_up_when_the_user_takes_over(reason: str) -> None:
-    """A hand-set cover or a switched-off entry must be left alone."""
-    c = _coordinator()
-    retry = _fail_once(c)
-    c.hass.services.async_call = AsyncMock()
-    if reason == "manual":
-        c.manager.is_cover_manual.return_value = True
-    else:
-        c._control_toggle = False
-
-    _run(retry(None))
-
-    c.hass.services.async_call.assert_not_awaited()
-
-
-def test_a_retry_gives_up_once_the_door_has_closed() -> None:
-    """A missed safe-open command must not open a shade after the door shuts."""
+def test_a_failed_door_open_command_is_retried() -> None:
+    """The interlock matters more than any other drive."""
     c = _coordinator()
     c.config_entry = SimpleNamespace(options={})
     with patch.object(AdaptiveDataUpdateCoordinator, "is_window_open", True):
-        retry = _fail_once(c)
+        later = _fail(c, c.async_handle_state_change(100, options={}))
+    later.assert_called_once()
+
+
+def test_retries_stop_until_a_cover_answers() -> None:
+    """A dead cover must not be commanded every few seconds forever."""
+    c = _coordinator()
+
+    def _scheduled() -> bool:
+        later = _fail(c, c.async_handle_state_change(100, options={}))
+        c._drive_retry_listener = None
+        return later.called
+
+    assert [_scheduled() for _ in range(4)] == [True, True, True, False]
+
     c.hass.services.async_call = AsyncMock()
-
-    _run(retry(None))
-
-    c.hass.services.async_call.assert_not_awaited()
+    _run(c.async_set_manual_position("cover.left", 100))
+    assert _scheduled()
 
 
-def test_reset_button_clears_the_override_of_a_cover_that_does_not_answer() -> None:
-    """Otherwise the retry sees a hand-set cover and leaves it behind."""
-    button = _entity(AdaptiveCoverButton)
-    button._entities = ["cover.right"]
-    button.coordinator.async_set_position = AsyncMock(side_effect=CoverCommandError)
-
-    with pytest.raises(CoverCommandError):
-        _run(button.async_press())
-
-    button.coordinator.manager.reset.assert_called_once_with("cover.right")
-
-
-def test_a_late_success_leaves_a_newer_commands_timer_alone() -> None:
-    """Replacing that timer could leave the newer command in flight forever."""
-    c = _coordinator()
-
-    async def _replaced(*_args, **_kwargs):
-        c.target_call["cover.right"] = 50
-
-    c.hass.services.async_call = _replaced
-    with patch(CALL_LATER) as later:
-        _run(c.async_set_manual_position("cover.right", 100))
-
-    later.assert_not_called()
-
-
-def test_a_newer_command_cancels_the_retry() -> None:
-    """The old target must not be sent after a new one."""
-    c = _coordinator()
-    _fail_once(c)
-    cancel = c._command_retry_listeners["cover.right"]
-    c.hass.services.async_call = AsyncMock()
-
-    _run(c.async_set_manual_position("cover.right", 50))
-
-    cancel.assert_called_once()
-    assert c._command_retry_listeners == {}
-
-
-def test_an_old_failure_leaves_a_newer_command_alone() -> None:
-    """A command that fails late must not undo the one that replaced it."""
-    c = _coordinator()
-
-    async def _replaced(*_args, **_kwargs):
-        c.target_call["cover.right"] = 50
-        raise RuntimeError("no answer")
-
-    c.hass.services.async_call = _replaced
-    with patch(CALL_LATER) as later, pytest.raises(CoverCommandError):
-        _run(c.async_set_manual_position("cover.right", 100))
-
-    later.assert_not_called()
-    assert c.target_call["cover.right"] == 50
-    assert c.wait_for_target["cover.right"] is True
-
-
-def test_unload_cancels_and_blocks_retries() -> None:
+def test_unload_cancels_the_retry() -> None:
     """An unloaded entry must not move covers."""
     c = _coordinator()
     c._update_listener = None
     c._window_latch_listeners = []
-    _fail_once(c)
-    cancel = c._command_retry_listeners["cover.right"]
+    later = _fail(c, c.async_handle_state_change(100, options={}))
     c.async_cancel_scheduled_callbacks()
-    cancel.assert_called_once()
-
-    c._shutdown_requested = True
-    with patch(CALL_LATER) as later, pytest.raises(CoverCommandError):
-        c.hass.services.async_call = AsyncMock(side_effect=RuntimeError)
-        _run(c.async_set_manual_position("cover.right", 100))
-    later.assert_not_called()
+    later.return_value.assert_called_once()

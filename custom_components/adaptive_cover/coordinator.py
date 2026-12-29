@@ -213,8 +213,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
 
     _WAIT_FOR_TARGET_TIMEOUT_S = 90
     _COVER_SERVICE_TIMEOUT_S = 10
-    _COMMAND_RETRIES = 3
-    _COMMAND_RETRY_DELAY_S = 5
+    _DRIVE_RETRIES = 3
+    _DRIVE_RETRY_DELAY_S = 5
     _FORECAST_CACHE_TTL = dt.timedelta(minutes=15)
     _FORECAST_FAILURE_RETRY_TTL = dt.timedelta(seconds=60)
     # A wedged weather integration must not hold the shared lock forever;
@@ -287,7 +287,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         self._window_latch_listeners: list = []
         self._window_known_states: dict[str, str] = {}
         self._command_timeout_listeners: dict[str, Callable[[], None]] = {}
-        self._command_retry_listeners: dict[str, Callable[[], None]] = {}
+        self._drive_retry_listener: Callable[[], None] | None = None
+        self._drive_retries = 0
 
     async def _async_update_forecast_max(self, weather_entity: str | None) -> None:
         """Fetch today's max temperature via the weather.get_forecasts service.
@@ -458,9 +459,9 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         for cancel in self._command_timeout_listeners.values():
             cancel()
         self._command_timeout_listeners.clear()
-        for cancel in self._command_retry_listeners.values():
-            cancel()
-        self._command_retry_listeners.clear()
+        if self._drive_retry_listener:
+            self._drive_retry_listener()
+            self._drive_retry_listener = None
 
     def _cancel_window_latch_listeners(self) -> None:
         """Cancel pending window-close hold refreshes."""
@@ -762,27 +763,19 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
             self.hass, self._WAIT_FOR_TARGET_TIMEOUT_S, _async_timeout
         )
 
-    def _schedule_command_retry(self, entity_id: str, target: int, left: int) -> None:
-        """Send a failed command again shortly, unless something overrides it."""
-        window_open = self.is_window_open
+    def _schedule_drive_retry(self, kind: str = "state_change") -> None:
+        """Repeat a drive that failed shortly, recalculated from current inputs."""
+        if self._drive_retry_listener or self._drive_retries >= self._DRIVE_RETRIES:
+            return
+        self._drive_retries += 1
 
         async def _async_retry(_now) -> None:
-            self._command_retry_listeners.pop(entity_id, None)
-            # The door opening or closing makes this target the wrong one.
-            if self.is_window_open != window_open:
-                return
-            if not window_open and (
-                not self.control_toggle or self.manager.is_cover_manual(entity_id)
-            ):
-                return
-            # The failure is already logged, and schedules the next retry.
-            with suppress(CoverCommandError):
-                await self.async_set_manual_position(
-                    entity_id, target, retries=left - 1
-                )
+            self._drive_retry_listener = None
+            setattr(self, kind, True)
+            await self.async_refresh()
 
-        self._command_retry_listeners[entity_id] = async_call_later(
-            self.hass, self._COMMAND_RETRY_DELAY_S, _async_retry
+        self._drive_retry_listener = async_call_later(
+            self.hass, self._DRIVE_RETRY_DELAY_S, _async_retry
         )
 
     async def async_timed_end_time(self) -> None:
@@ -945,6 +938,7 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                         cover,
                         exc_info=True,
                     )
+                    self._schedule_drive_retry()
 
             await drive_together(_drive, self.entities)
         else:
@@ -1028,6 +1022,7 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                             cover,
                             exc_info=True,
                         )
+                        self._schedule_drive_retry()
 
             await drive_together(_drive, self.entities)
         else:
@@ -1063,6 +1058,7 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                         cover,
                         exc_info=True,
                     )
+                    self._schedule_drive_retry("timed_refresh")
 
             await drive_together(_drive, self.entities)
         else:
@@ -1175,6 +1171,7 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                 "calculated safety state remains available",
                 exc_info=True,
             )
+            self._schedule_drive_retry()
 
     async def _async_drive_to_max_open(self, options) -> None:
         """Drive every cover in this entry to the window-open target."""
@@ -1192,12 +1189,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         """Call service to set cover position."""
         await self.async_set_manual_position(entity, state)
 
-    async def async_set_manual_position(
-        self, entity, state, *, retries: int = _COMMAND_RETRIES
-    ):
-        """Call service to set cover position, retrying later if it fails."""
-        if cancel_retry := self._command_retry_listeners.pop(entity, None):
-            cancel_retry()
+    async def async_set_manual_position(self, entity, state):
+        """Call service to set cover position."""
         # Re-resolve the safety target at the final dispatch boundary. A door
         # can open after an update cycle snapshots its inputs but before a
         # button, switch, or normal adaptive path reaches this method; no
@@ -1243,10 +1236,8 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                     await self.hass.services.async_call(
                         COVER_DOMAIN, service, service_data, blocking=True
                     )
-                if (
-                    self.wait_for_target.get(entity)
-                    and self.target_call.get(entity) == state
-                ):
+                self._drive_retries = 0
+                if self.wait_for_target.get(entity):
                     self._schedule_command_timeout(entity, state)
             except Exception as err:
                 # Roll back rather than reorder. The tracking has to be in
@@ -1256,11 +1247,7 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                 # integration -- nothing else clears it, and for the next
                 # _WAIT_FOR_TARGET_TIMEOUT_S seconds a genuine manual move is
                 # attributed to us and does not latch manual override.
-                # A newer command may have replaced this one while it waited.
-                if self.target_call.get(entity) == state:
-                    self._clear_wait_for_target(entity, clear_target=True)
-                    if retries and not self._shutdown_requested:
-                        self._schedule_command_retry(entity, state, retries)
+                self._clear_wait_for_target(entity, clear_target=True)
                 self.logger.warning(
                     "Failed to drive %s to %s; cleared command tracking so a "
                     "manual move is still detected",

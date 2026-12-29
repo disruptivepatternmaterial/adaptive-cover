@@ -73,9 +73,9 @@ def _real_coordinator(
     coordinator.target_call = {}
     coordinator._wait_for_target_started_at = {}
     coordinator._command_timeout_listeners = {}
-    coordinator._command_retry_listeners = {}
-    coordinator._shutdown_requested = False
     coordinator.logger = MagicMock()
+    coordinator._drive_retry_listener = None
+    coordinator._drive_retries = 0
     return coordinator, cover
 
 
@@ -191,6 +191,9 @@ def test_interlock_attempts_every_cover_before_propagating_failure() -> None:
     coordinator.entities = ["cover.failed", "cover.available"]
     coordinator.window_entities = ["binary_sensor.pano_door"]
     coordinator.logger = MagicMock()
+    coordinator.hass = MagicMock()
+    coordinator._drive_retry_listener = None
+    coordinator._drive_retries = 0
     coordinator.async_set_manual_position = AsyncMock(
         side_effect=[CoverCommandError("failed motor"), None]
     )
@@ -264,6 +267,9 @@ def test_ordinary_drive_attempts_all_covers_after_one_failure() -> None:
     coordinator.state_change = True
     coordinator.entities = ["cover.failed", "cover.available"]
     coordinator.logger = MagicMock()
+    coordinator.hass = MagicMock()
+    coordinator._drive_retry_listener = None
+    coordinator._drive_retries = 0
     coordinator.async_handle_call_service = AsyncMock(
         side_effect=[CoverCommandError("failed motor"), None]
     )
@@ -293,6 +299,9 @@ def test_startup_drive_attempts_all_covers_after_one_failure() -> None:
     coordinator.end_time_entity = None
     coordinator.end_time = None
     coordinator.logger = MagicMock()
+    coordinator.hass = MagicMock()
+    coordinator._drive_retry_listener = None
+    coordinator._drive_retries = 0
     coordinator.manager = MagicMock()
     coordinator.manager.is_cover_manual.return_value = False
     coordinator.check_position_delta = MagicMock(return_value=True)
@@ -320,6 +329,9 @@ def test_timed_drive_attempts_all_covers_after_one_failure() -> None:
     coordinator.timed_refresh = True
     coordinator.entities = ["cover.failed", "cover.available"]
     coordinator.logger = MagicMock()
+    coordinator.hass = MagicMock()
+    coordinator._drive_retry_listener = None
+    coordinator._drive_retries = 0
     coordinator.async_set_manual_position = AsyncMock(
         side_effect=[CoverCommandError("failed motor"), None]
     )

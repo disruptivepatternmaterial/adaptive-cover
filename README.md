@@ -67,7 +67,7 @@ Copy `custom_components/adaptive_cover/` to `/config/custom_components/` and res
 
 Full details in [CHANGELOG.md](CHANGELOG.md).
 
-- All covers in an entry are commanded at once, and a command that fails is sent again after 5 seconds, up to three times.
+- All covers in an entry are commanded at once, and a drive that fails is recalculated and run again after 5 seconds, up to three times.
 
 ### v0.3.21 — A sensor outage no longer opens the covers
 

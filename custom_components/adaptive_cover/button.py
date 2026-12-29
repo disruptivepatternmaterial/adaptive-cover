@@ -13,11 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_ENTITIES, CONF_SENSOR_TYPE, DOMAIN
-from .coordinator import (
-    AdaptiveDataUpdateCoordinator,
-    CoverCommandError,
-    drive_together,
-)
+from .coordinator import AdaptiveDataUpdateCoordinator, drive_together
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,12 +95,7 @@ class AdaptiveCoverButton(
         async def _reset(entity: str) -> None:
             if self.coordinator.manager.is_cover_manual(entity):
                 _LOGGER.debug("Resetting manual override for: %s", entity)
-                try:
-                    await self.coordinator.async_set_position(entity, target)
-                except CoverCommandError:
-                    # A cover still marked manual would not be retried.
-                    self.coordinator.manager.reset(entity)
-                    raise
+                await self.coordinator.async_set_position(entity, target)
                 # Wait for the cover to confirm the commanded position, but
                 # cap the wait at _RESET_TIMEOUT_S seconds so a disconnected
                 # or slow cover doesn't hang the button handler indefinitely.
