@@ -289,6 +289,7 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
         self._command_timeout_listeners: dict[str, Callable[[], None]] = {}
         self._drive_retry_listener: Callable[[], None] | None = None
         self._drive_retries = 0
+        self._drive_is_retry = False
 
     async def _async_update_forecast_max(self, weather_entity: str | None) -> None:
         """Fetch today's max temperature via the weather.get_forecasts service.
@@ -763,16 +764,24 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
             self.hass, self._WAIT_FOR_TARGET_TIMEOUT_S, _async_timeout
         )
 
-    def _schedule_drive_retry(self, kind: str = "state_change") -> None:
-        """Repeat a drive that failed shortly, recalculated from current inputs."""
-        if self._drive_retry_listener or self._drive_retries >= self._DRIVE_RETRIES:
+    def _schedule_drive_retry(self) -> None:
+        """Recalculate and drive again shortly after a command failed."""
+        if self._drive_retry_listener:
+            return
+        if not self._drive_is_retry:
+            self._drive_retries = 0
+        if self._drive_retries >= self._DRIVE_RETRIES:
             return
         self._drive_retries += 1
 
         async def _async_retry(_now) -> None:
             self._drive_retry_listener = None
-            setattr(self, kind, True)
-            await self.async_refresh()
+            self._drive_is_retry = True
+            try:
+                self.state_change = True
+                await self.async_refresh()
+            finally:
+                self._drive_is_retry = False
 
         self._drive_retry_listener = async_call_later(
             self.hass, self._DRIVE_RETRY_DELAY_S, _async_retry
@@ -1022,7 +1031,6 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                             cover,
                             exc_info=True,
                         )
-                        self._schedule_drive_retry()
 
             await drive_together(_drive, self.entities)
         else:
@@ -1058,7 +1066,6 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                         cover,
                         exc_info=True,
                     )
-                    self._schedule_drive_retry("timed_refresh")
 
             await drive_together(_drive, self.entities)
         else:
@@ -1236,7 +1243,6 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                     await self.hass.services.async_call(
                         COVER_DOMAIN, service, service_data, blocking=True
                     )
-                self._drive_retries = 0
                 if self.wait_for_target.get(entity):
                     self._schedule_command_timeout(entity, state)
             except Exception as err:

@@ -76,6 +76,7 @@ def _real_coordinator(
     coordinator.logger = MagicMock()
     coordinator._drive_retry_listener = None
     coordinator._drive_retries = 0
+    coordinator._drive_is_retry = False
     return coordinator, cover
 
 
@@ -194,6 +195,7 @@ def test_interlock_attempts_every_cover_before_propagating_failure() -> None:
     coordinator.hass = MagicMock()
     coordinator._drive_retry_listener = None
     coordinator._drive_retries = 0
+    coordinator._drive_is_retry = False
     coordinator.async_set_manual_position = AsyncMock(
         side_effect=[CoverCommandError("failed motor"), None]
     )
@@ -270,6 +272,7 @@ def test_ordinary_drive_attempts_all_covers_after_one_failure() -> None:
     coordinator.hass = MagicMock()
     coordinator._drive_retry_listener = None
     coordinator._drive_retries = 0
+    coordinator._drive_is_retry = False
     coordinator.async_handle_call_service = AsyncMock(
         side_effect=[CoverCommandError("failed motor"), None]
     )
@@ -302,6 +305,7 @@ def test_startup_drive_attempts_all_covers_after_one_failure() -> None:
     coordinator.hass = MagicMock()
     coordinator._drive_retry_listener = None
     coordinator._drive_retries = 0
+    coordinator._drive_is_retry = False
     coordinator.manager = MagicMock()
     coordinator.manager.is_cover_manual.return_value = False
     coordinator.check_position_delta = MagicMock(return_value=True)
@@ -332,6 +336,7 @@ def test_timed_drive_attempts_all_covers_after_one_failure() -> None:
     coordinator.hass = MagicMock()
     coordinator._drive_retry_listener = None
     coordinator._drive_retries = 0
+    coordinator._drive_is_retry = False
     coordinator.async_set_manual_position = AsyncMock(
         side_effect=[CoverCommandError("failed motor"), None]
     )

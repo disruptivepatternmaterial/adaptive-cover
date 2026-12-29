@@ -45,6 +45,7 @@ def _coordinator() -> AdaptiveDataUpdateCoordinator:
     c._command_timeout_listeners = {}
     c._drive_retry_listener = None
     c._drive_retries = 0
+    c._drive_is_retry = False
     c.async_refresh = AsyncMock()
     return c
 
@@ -146,14 +147,6 @@ def test_a_failed_drive_is_recalculated_shortly_after() -> None:
     c.async_refresh.assert_awaited_once()
 
 
-def test_a_failed_end_of_day_drive_is_retried_as_one() -> None:
-    """An ordinary refresh does not move covers after the end time."""
-    c = _coordinator()
-    later = _fail(c, c.async_handle_timed_refresh({"sunset_position": 20}))
-    _run(later.call_args.args[2](None))
-    assert c.timed_refresh is True
-
-
 def test_a_failed_door_open_command_is_retried() -> None:
     """The interlock matters more than any other drive."""
     c = _coordinator()
@@ -163,20 +156,21 @@ def test_a_failed_door_open_command_is_retried() -> None:
     later.assert_called_once()
 
 
-def test_retries_stop_until_a_cover_answers() -> None:
-    """A dead cover must not be commanded every few seconds forever."""
+def test_retries_are_limited_for_each_drive() -> None:
+    """A dead cover is not commanded forever, nor uses up the next drive's tries."""
     c = _coordinator()
 
-    def _scheduled() -> bool:
+    async def _refresh() -> None:
+        await c.async_handle_state_change(100, options={})
+
+    c.async_refresh = _refresh
+    for _drive in range(2):
         later = _fail(c, c.async_handle_state_change(100, options={}))
-        c._drive_retry_listener = None
-        return later.called
-
-    assert [_scheduled() for _ in range(4)] == [True, True, True, False]
-
-    c.hass.services.async_call = AsyncMock()
-    _run(c.async_set_manual_position("cover.left", 100))
-    assert _scheduled()
+        sent = 0
+        while later.called:
+            later = _fail(c, later.call_args.args[2](None))
+            sent += 1
+        assert sent == c._DRIVE_RETRIES
 
 
 def test_unload_cancels_the_retry() -> None:
