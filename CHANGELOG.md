@@ -13,7 +13,8 @@ All notable changes to this fork are documented here. This fork uses `0.3.x` ver
   its failed command was only sent again when a later refresh happened to run.
   All covers in an entry are now commanded at once. A failed command is sent
   again after 5 seconds, up to three times, unless a newer command, a manual
-  override or Toggle Control replaces it. A shade that still does not answer
+  override, Toggle Control or the door opening or closing overrides it. The reset
+  button now clears the override of a cover that does not answer. A shade that still does not answer
   will be late. (#72)
 
 ---

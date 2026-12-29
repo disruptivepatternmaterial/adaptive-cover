@@ -764,10 +764,14 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
 
     def _schedule_command_retry(self, entity_id: str, target: int, left: int) -> None:
         """Send a failed command again shortly, unless something overrides it."""
+        window_open = self.is_window_open
 
         async def _async_retry(_now) -> None:
             self._command_retry_listeners.pop(entity_id, None)
-            if not self.is_window_open and (
+            # The door opening or closing makes this target the wrong one.
+            if self.is_window_open != window_open:
+                return
+            if not window_open and (
                 not self.control_toggle or self.manager.is_cover_manual(entity_id)
             ):
                 return
@@ -1239,7 +1243,10 @@ class AdaptiveDataUpdateCoordinator(DataUpdateCoordinator[AdaptiveCoverData]):
                     await self.hass.services.async_call(
                         COVER_DOMAIN, service, service_data, blocking=True
                     )
-                if self.wait_for_target.get(entity):
+                if (
+                    self.wait_for_target.get(entity)
+                    and self.target_call.get(entity) == state
+                ):
                     self._schedule_command_timeout(entity, state)
             except Exception as err:
                 # Roll back rather than reorder. The tracking has to be in

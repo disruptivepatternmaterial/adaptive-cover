@@ -174,6 +174,45 @@ def test_a_retry_gives_up_when_the_user_takes_over(reason: str) -> None:
     c.hass.services.async_call.assert_not_awaited()
 
 
+def test_a_retry_gives_up_once_the_door_has_closed() -> None:
+    """A missed safe-open command must not open a shade after the door shuts."""
+    c = _coordinator()
+    c.config_entry = SimpleNamespace(options={})
+    with patch.object(AdaptiveDataUpdateCoordinator, "is_window_open", True):
+        retry = _fail_once(c)
+    c.hass.services.async_call = AsyncMock()
+
+    _run(retry(None))
+
+    c.hass.services.async_call.assert_not_awaited()
+
+
+def test_reset_button_clears_the_override_of_a_cover_that_does_not_answer() -> None:
+    """Otherwise the retry sees a hand-set cover and leaves it behind."""
+    button = _entity(AdaptiveCoverButton)
+    button._entities = ["cover.right"]
+    button.coordinator.async_set_position = AsyncMock(side_effect=CoverCommandError)
+
+    with pytest.raises(CoverCommandError):
+        _run(button.async_press())
+
+    button.coordinator.manager.reset.assert_called_once_with("cover.right")
+
+
+def test_a_late_success_leaves_a_newer_commands_timer_alone() -> None:
+    """Replacing that timer could leave the newer command in flight forever."""
+    c = _coordinator()
+
+    async def _replaced(*_args, **_kwargs):
+        c.target_call["cover.right"] = 50
+
+    c.hass.services.async_call = _replaced
+    with patch(CALL_LATER) as later:
+        _run(c.async_set_manual_position("cover.right", 100))
+
+    later.assert_not_called()
+
+
 def test_a_newer_command_cancels_the_retry() -> None:
     """The old target must not be sent after a new one."""
     c = _coordinator()
